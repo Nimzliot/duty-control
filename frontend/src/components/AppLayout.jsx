@@ -32,6 +32,7 @@ export function AppLayout({ title, subtitle, children }) {
     lastHeartbeatAt: null,
     ageSeconds: null,
   });
+  const [simulationMode, setSimulationMode] = useState(false);
 
   const initials = useMemo(() => {
     const source = user?.email || "AI";
@@ -45,6 +46,7 @@ export function AppLayout({ title, subtitle, children }) {
       try {
         const payload = await fetchSystemSnapshot();
         const nextHardware = payload?.device?.hardware;
+        setSimulationMode(Boolean(payload?.device?.simulationMode));
 
         if (active && nextHardware) {
           setHardware(nextHardware);
@@ -78,6 +80,7 @@ export function AppLayout({ title, subtitle, children }) {
     try {
       const payload = await fetchSystemSnapshot();
       const nextHardware = payload?.device?.hardware;
+      setSimulationMode(Boolean(payload?.device?.simulationMode));
 
       if (nextHardware) {
         setHardware(nextHardware);
@@ -156,6 +159,11 @@ export function AppLayout({ title, subtitle, children }) {
                 <p className="mt-2 max-w-3xl text-sm text-zinc-500 dark:text-zinc-400">
                   {subtitle}
                 </p>
+                {simulationMode ? (
+                  <p className="mt-3 text-xs font-medium uppercase tracking-[0.22em] text-zinc-500 dark:text-zinc-400">
+                    Simulation Active
+                  </p>
+                ) : null}
               </div>
 
               <button

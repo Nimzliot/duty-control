@@ -2,6 +2,9 @@ import { env } from "../config/env.js";
 import { createUserScopedSupabase, supabaseAdmin } from "../config/supabase.js";
 import { predictDutyCycle } from "./mlService.js";
 
+const demoGenerationState = new Map();
+const demoActivationState = new Map();
+
 function parseVoltage(value) {
   const parsed = Number(value);
 
@@ -29,6 +32,14 @@ function parseControllerMode(value, fallbackValue = env.defaultControllerMode) {
   }
 
   return "LINEAR_REGRESSION";
+}
+
+function roundTo(value, decimals) {
+  return Number(value.toFixed(decimals));
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
 }
 
 function getHeartbeatStatus(lastHeartbeatAt) {
@@ -273,11 +284,130 @@ async function getUserHardwareProfile(userId, token) {
   return data;
 }
 
+function generateSyntheticVoltage(sampleIndex) {
+  const minVoltage = Math.min(env.demoMinVoltage, env.demoMaxVoltage);
+  const maxVoltage = Math.max(env.demoMinVoltage, env.demoMaxVoltage);
+  const midpoint = (minVoltage + maxVoltage) / 2;
+  const span = Math.max(maxVoltage - minVoltage, 0.2);
+  const primaryWave = Math.sin(sampleIndex * 0.62) * span * 0.36;
+  const secondaryWave = Math.cos(sampleIndex * 1.17) * span * 0.12;
+  const ripple = Math.sin(sampleIndex * 2.41) * 0.04;
+
+  return roundTo(clamp(midpoint + primaryWave + secondaryWave + ripple, minVoltage, maxVoltage), 3);
+}
+
+function getNextSyntheticVoltage(historyLength) {
+  return generateSyntheticVoltage(historyLength + 1);
+}
+
+async function insertReadingForUser(userId, targetVoltage, controllerMode, voltage, history) {
+  const { dutyCycle, aiStatus } = predictDutyCycle(history, voltage, {
+    targetVoltage,
+    defaultDutyCycle: env.defaultDutyCycle,
+    minDutyCycle: env.minDutyCycle,
+    maxDutyCycle: env.maxDutyCycle,
+    controllerMode,
+    pidKp: env.pidKp,
+    pidKi: env.pidKi,
+    pidKd: env.pidKd,
+    pidIntegralLimit: env.pidIntegralLimit,
+    minTrainingSamples: env.minTrainingSamples,
+    regressionWindowSize: env.regressionWindowSize,
+    feedbackKp: env.feedbackKp,
+    derivativeKd: env.derivativeKd,
+    maxDutyStep: env.maxDutyStep,
+    smoothingBlend: env.smoothingBlend,
+    sensorDropoutVoltage: env.sensorDropoutVoltage,
+    overvoltageCutoff: env.overvoltageCutoff,
+  });
+  const pwmValue = dutyCycleToPwmValue(dutyCycle);
+  const { status, stabilityScore } = buildStatus(voltage, targetVoltage);
+  const insertResult = await supabaseAdmin
+    .from("readings")
+    .insert({
+      user_id: userId,
+      voltage,
+      duty_cycle: dutyCycle,
+      pwm_value: pwmValue,
+      target_voltage: targetVoltage,
+      ai_status: aiStatus,
+      stability_score: stabilityScore,
+      controller_mode: controllerMode,
+      status,
+    })
+    .select(
+      "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, controller_mode, created_at",
+    )
+    .single();
+
+  if (insertResult.error) {
+    throw new Error(insertResult.error.message);
+  }
+
+  return insertResult.data;
+}
+
+async function ensureDemoReadings(userId, token) {
+  if (!env.demoMode) {
+    return;
+  }
+
+  const now = Date.now();
+
+  try {
+    const hardwareProfile = await getUserHardwareProfile(userId, token);
+    const heartbeat = getHeartbeatStatus(hardwareProfile?.last_heartbeat_at);
+    const hasActivation = demoActivationState.get(userId) || heartbeat.connected;
+
+    if (!hasActivation) {
+      return;
+    }
+
+    if (!heartbeat.connected) {
+      return;
+    }
+
+    const lastGeneratedAt = demoGenerationState.get(userId) || 0;
+
+    if (now - lastGeneratedAt < env.demoUpdateIntervalMs) {
+      return;
+    }
+
+    demoGenerationState.set(userId, now);
+
+    const targetVoltage = hardwareProfile?.target_voltage ?? env.targetVoltage;
+    const selectedControllerMode = parseControllerMode(hardwareProfile?.controller_mode);
+    const history = await getRecentReadingsForUser(userId);
+    const sampleBaseIndex = history.length;
+    const controllerOrder =
+      selectedControllerMode === "PID"
+        ? ["LINEAR_REGRESSION", "PID"]
+        : ["PID", "LINEAR_REGRESSION"];
+
+    const nextHistory = [...history];
+
+    for (const [offset, controllerMode] of controllerOrder.entries()) {
+      const voltage = generateSyntheticVoltage(sampleBaseIndex + offset + 1);
+      const insertedReading = await insertReadingForUser(
+        userId,
+        targetVoltage,
+        controllerMode,
+        voltage,
+        nextHistory,
+      );
+      nextHistory.push(insertedReading);
+    }
+  } catch (error) {
+    demoGenerationState.delete(userId);
+    throw error;
+  }
+}
+
 export async function ingestReadingHandler(req, res, next) {
   try {
-    const voltage = parseVoltage(req.body?.voltage);
+    const requestedVoltage = parseVoltage(req.body?.voltage);
 
-    if (voltage === null) {
+    if (!env.demoMode && requestedVoltage === null) {
       return res.status(400).json({ error: "A numeric voltage value is required." });
     }
 
@@ -291,6 +421,7 @@ export async function ingestReadingHandler(req, res, next) {
       parseOptionalString(req.body?.device_name, "ESP32 Boost Converter"),
     );
     const history = await getRecentReadingsForUser(userId);
+    const voltage = env.demoMode ? getNextSyntheticVoltage(history.length) : requestedVoltage;
     const { dutyCycle, aiStatus, diagnostics } = predictDutyCycle(
       history,
       voltage,
@@ -365,6 +496,7 @@ export async function ingestReadingHandler(req, res, next) {
     res.status(201).json({
       duty_cycle: dutyCycle,
       pwm_value: pwmValue,
+      voltage,
       status,
       ai_status: aiStatus,
       system_stability: systemStability,
@@ -387,6 +519,7 @@ export async function heartbeatHandler(req, res, next) {
     const userId = req.auth.user.id;
     const deviceName = parseOptionalString(req.body?.device_name, "ESP32 Boost Converter");
     const profile = await updateHeartbeat(userId, deviceName);
+    demoActivationState.set(userId, true);
     const heartbeat = getHeartbeatStatus(profile.last_heartbeat_at);
 
     res.json({
@@ -405,6 +538,8 @@ export async function heartbeatHandler(req, res, next) {
 
 export async function getUserReadingsHandler(req, res, next) {
   try {
+    await ensureDemoReadings(req.auth.user.id, req.auth.token);
+
     const supabase = createUserScopedSupabase(req.auth.token);
     const { data, error } = await supabase
       .from("readings")
@@ -444,6 +579,7 @@ export async function getUserReadingsHandler(req, res, next) {
         pwmResolutionBits: env.pwmResolutionBits,
         pwmMaxValue: 2 ** env.pwmResolutionBits - 1,
         controllerMode: parseControllerMode(hardwareProfile?.controller_mode),
+        simulationMode: env.demoMode,
         hardware: {
           deviceName: hardwareProfile?.device_name ?? "ESP32 Boost Converter",
           ...heartbeat,

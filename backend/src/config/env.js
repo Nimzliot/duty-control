@@ -38,4 +38,8 @@ export const env = {
   smoothingBlend: Number(process.env.SMOOTHING_BLEND || 0.65),
   sensorDropoutVoltage: Number(process.env.SENSOR_DROPOUT_VOLTAGE || 0.35),
   overvoltageCutoff: Number(process.env.OVERVOLTAGE_CUTOFF || 28),
+  demoMode: process.env.DEMO_MODE === "true",
+  demoMinVoltage: Number(process.env.DEMO_MIN_VOLTAGE || 6),
+  demoMaxVoltage: Number(process.env.DEMO_MAX_VOLTAGE || 8),
+  demoUpdateIntervalMs: Number(process.env.DEMO_UPDATE_INTERVAL_MS || 2500),
 };
