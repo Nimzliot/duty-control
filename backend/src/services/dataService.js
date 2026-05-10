@@ -78,6 +78,22 @@ function dutyCycleToPwmValue(dutyCycle) {
 }
 
 function buildStatus(voltage, targetVoltage) {
+  if (voltage <= env.sensorDropoutVoltage) {
+    return {
+      status: "Sensor Fault",
+      systemStability: "Unsafe",
+      stabilityScore: 0,
+    };
+  }
+
+  if (voltage >= env.overvoltageCutoff) {
+    return {
+      status: "Overvoltage Protection",
+      systemStability: "Unsafe",
+      stabilityScore: 0,
+    };
+  }
+
   const error = targetVoltage - voltage;
   const stable = Math.abs(error) <= env.stabilityTolerance;
 
@@ -288,6 +304,14 @@ export async function ingestReadingHandler(req, res, next) {
         pidKi: env.pidKi,
         pidKd: env.pidKd,
         pidIntegralLimit: env.pidIntegralLimit,
+        minTrainingSamples: env.minTrainingSamples,
+        regressionWindowSize: env.regressionWindowSize,
+        feedbackKp: env.feedbackKp,
+        derivativeKd: env.derivativeKd,
+        maxDutyStep: env.maxDutyStep,
+        smoothingBlend: env.smoothingBlend,
+        sensorDropoutVoltage: env.sensorDropoutVoltage,
+        overvoltageCutoff: env.overvoltageCutoff,
       },
     );
     const pwmValue = dutyCycleToPwmValue(dutyCycle);

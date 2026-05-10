@@ -6,8 +6,13 @@ function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
 
-function buildTrainingPairs(readings) {
+function blend(previousValue, nextValue, alpha) {
+  return previousValue * alpha + nextValue * (1 - alpha);
+}
+
+function buildTrainingPairs(readings, windowSize) {
   return readings
+    .slice(-windowSize)
     .map((reading) => ({
       x: Number(reading.voltage),
       y: Number(reading.duty_cycle),
@@ -73,15 +78,21 @@ function estimateWarmupDutyCycle(currentVoltage, config, lastDutyCycle = null) {
       : config.defaultDutyCycle;
 
   return clamp(
-    baselineDuty + errorRatio * 24,
+    baselineDuty + errorRatio * 18,
     config.minDutyCycle,
     config.maxDutyCycle,
   );
 }
 
-function summarizePidHistory(readings, targetVoltage, integralLimit) {
+function summarizeHistory(readings, targetVoltage, integralLimit) {
   const recentReadings = readings.slice(-12);
   const errors = recentReadings.map((reading) => targetVoltage - Number(reading.voltage));
+  const lastVoltage =
+    recentReadings.length > 0 ? Number(recentReadings[recentReadings.length - 1].voltage) : null;
+  const lastDutyCycle =
+    recentReadings.length > 0
+      ? Number(recentReadings[recentReadings.length - 1].duty_cycle)
+      : null;
   const lastError = errors.length > 0 ? errors[errors.length - 1] : 0;
   const previousError = errors.length > 1 ? errors[errors.length - 2] : lastError;
   const integral = clamp(
@@ -91,75 +102,165 @@ function summarizePidHistory(readings, targetVoltage, integralLimit) {
   );
 
   return {
+    lastVoltage,
+    lastDutyCycle,
     lastError,
     previousError,
     integral,
   };
 }
 
-export function predictLinearRegressionDutyCycle(readings, currentVoltage, config) {
-  const pairs = buildTrainingPairs(readings);
-  const latestDutyCycle =
-    readings.length > 0 ? Number(readings[readings.length - 1].duty_cycle) : null;
+function applyDutyConstraints(candidateDutyCycle, config, previousDutyCycle) {
+  const boundedDutyCycle = clamp(
+    candidateDutyCycle,
+    config.minDutyCycle,
+    config.maxDutyCycle,
+  );
 
-  if (pairs.length < 2) {
+  if (!Number.isFinite(previousDutyCycle)) {
+    return boundedDutyCycle;
+  }
+
+  return clamp(
+    boundedDutyCycle,
+    previousDutyCycle - config.maxDutyStep,
+    previousDutyCycle + config.maxDutyStep,
+  );
+}
+
+function buildDropoutResponse(currentVoltage, config, previousDutyCycle) {
+  const fallbackDutyCycle = applyDutyConstraints(
+    Number.isFinite(previousDutyCycle) ? previousDutyCycle : config.defaultDutyCycle,
+    config,
+    previousDutyCycle,
+  );
+
+  return {
+    dutyCycle: Number(fallbackDutyCycle.toFixed(2)),
+    aiStatus: "Sensor Dropout Hold",
+    diagnostics: {
+      model: "Protected Hold",
+      trainingSamples: 0,
+      r2: 0,
+      selectionReason:
+        "Voltage sample was below the dropout threshold, so the last safe duty cycle was held",
+    },
+  };
+}
+
+function buildOvervoltageResponse(config) {
+  return {
+    dutyCycle: Number(config.minDutyCycle.toFixed(2)),
+    aiStatus: "Overvoltage Protection",
+    diagnostics: {
+      model: "Protection Clamp",
+      trainingSamples: 0,
+      r2: 0,
+      selectionReason:
+        "Measured voltage exceeded the configured overvoltage cutoff, so duty cycle was clamped low",
+    },
+  };
+}
+
+export function predictLinearRegressionDutyCycle(readings, currentVoltage, config) {
+  const pairs = buildTrainingPairs(readings, config.regressionWindowSize);
+  const history = summarizeHistory(readings, config.targetVoltage, config.pidIntegralLimit);
+  const latestDutyCycle = history.lastDutyCycle;
+
+  if (currentVoltage <= config.sensorDropoutVoltage) {
+    return buildDropoutResponse(currentVoltage, config, latestDutyCycle);
+  }
+
+  if (currentVoltage >= config.overvoltageCutoff) {
+    return buildOvervoltageResponse(config);
+  }
+
+  if (pairs.length < config.minTrainingSamples) {
     const warmupDutyCycle = estimateWarmupDutyCycle(
       currentVoltage,
       config,
       latestDutyCycle,
     );
+    const limitedDutyCycle = applyDutyConstraints(
+      warmupDutyCycle,
+      config,
+      latestDutyCycle,
+    );
 
     return {
-      dutyCycle: Number(warmupDutyCycle.toFixed(2)),
+      dutyCycle: Number(limitedDutyCycle.toFixed(2)),
       aiStatus: "Warmup",
       diagnostics: {
-        model: "Linear Regression",
+        model: "Linear Regression + Feedback",
         trainingSamples: pairs.length,
         r2: 0,
         slope: 0,
-        intercept: warmupDutyCycle,
-        selectionReason: "Using feedback warmup until enough voltage and duty-cycle samples exist",
+        intercept: limitedDutyCycle,
+        selectionReason:
+          "Using bounded warmup feedback until enough voltage and duty-cycle samples exist",
       },
     };
   }
 
   const regression = fitLinearRegression(pairs);
-  const rawPrediction = regression.predict(currentVoltage);
+  const regressionDutyCycle = regression.predict(currentVoltage);
+  const error = config.targetVoltage - currentVoltage;
+  const derivative = error - history.lastError;
+  const feedbackDutyCycle =
+    regressionDutyCycle + config.feedbackKp * error - config.derivativeKd * derivative;
+  const smoothedDutyCycle =
+    latestDutyCycle !== null && Number.isFinite(latestDutyCycle)
+      ? blend(latestDutyCycle, feedbackDutyCycle, config.smoothingBlend)
+      : feedbackDutyCycle;
+  const dutyCycle = applyDutyConstraints(
+    smoothedDutyCycle,
+    config,
+    latestDutyCycle,
+  );
   const actual = pairs.map((pair) => pair.y);
   const predicted = pairs.map((pair) => regression.predict(pair.x));
   const r2 = calculateR2(actual, predicted);
-  const dutyCycle = clamp(rawPrediction, config.minDutyCycle, config.maxDutyCycle);
 
   return {
     dutyCycle: Number(dutyCycle.toFixed(2)),
     aiStatus: "Linear Regression",
     diagnostics: {
-      model: "Linear Regression",
+      model: "Linear Regression + Feedback",
       trainingSamples: pairs.length,
       r2: Number(r2.toFixed(4)),
+      feedbackKp: config.feedbackKp,
+      derivativeKd: config.derivativeKd,
+      maxDutyStep: config.maxDutyStep,
+      smoothingBlend: config.smoothingBlend,
       ...regression.diagnostics,
-      selectionReason: "Duty cycle predicted from voltage feedback using linear regression",
+      selectionReason:
+        "Linear regression provides a feed-forward estimate that is damped with bounded feedback correction",
     },
   };
 }
 
 export function predictPidDutyCycle(readings, currentVoltage, config) {
+  const history = summarizeHistory(readings, config.targetVoltage, config.pidIntegralLimit);
   const latestDutyCycle =
-    readings.length > 0 ? Number(readings[readings.length - 1].duty_cycle) : config.defaultDutyCycle;
-  const { lastError, previousError, integral } = summarizePidHistory(
-    readings,
-    config.targetVoltage,
-    config.pidIntegralLimit,
-  );
+    Number.isFinite(history.lastDutyCycle) ? history.lastDutyCycle : config.defaultDutyCycle;
+
+  if (currentVoltage <= config.sensorDropoutVoltage) {
+    return buildDropoutResponse(currentVoltage, config, latestDutyCycle);
+  }
+
+  if (currentVoltage >= config.overvoltageCutoff) {
+    return buildOvervoltageResponse(config);
+  }
+
   const currentError = config.targetVoltage - currentVoltage;
-  const derivative = currentError - previousError;
+  const derivative = currentError - history.previousError;
   const correction =
-    config.pidKp * currentError + config.pidKi * integral + config.pidKd * derivative;
-  const dutyCycle = clamp(
-    latestDutyCycle + correction,
-    config.minDutyCycle,
-    config.maxDutyCycle,
-  );
+    config.pidKp * currentError +
+    config.pidKi * history.integral +
+    config.pidKd * derivative;
+  const candidateDutyCycle = latestDutyCycle + correction;
+  const dampedDutyCycle = blend(latestDutyCycle, candidateDutyCycle, config.smoothingBlend);
+  const dutyCycle = applyDutyConstraints(dampedDutyCycle, config, latestDutyCycle);
 
   return {
     dutyCycle: Number(dutyCycle.toFixed(2)),
@@ -171,11 +272,14 @@ export function predictPidDutyCycle(readings, currentVoltage, config) {
       kp: config.pidKp,
       ki: config.pidKi,
       kd: config.pidKd,
-      integral: Number(integral.toFixed(4)),
+      maxDutyStep: config.maxDutyStep,
+      smoothingBlend: config.smoothingBlend,
+      integral: Number(history.integral.toFixed(4)),
       derivative: Number(derivative.toFixed(4)),
-      lastError: Number(lastError.toFixed(4)),
+      lastError: Number(history.lastError.toFixed(4)),
       currentError: Number(currentError.toFixed(4)),
-      selectionReason: "Duty cycle updated using proportional, integral, and derivative error terms",
+      selectionReason:
+        "Duty cycle updated using bounded PID terms with damping and anti-windup behavior",
     },
   };
 }

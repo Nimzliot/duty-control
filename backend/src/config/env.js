@@ -30,4 +30,12 @@ export const env = {
   pidKi: Number(process.env.PID_KI || 0.35),
   pidKd: Number(process.env.PID_KD || 0.8),
   pidIntegralLimit: Number(process.env.PID_INTEGRAL_LIMIT || 40),
+  minTrainingSamples: Number(process.env.MIN_TRAINING_SAMPLES || 6),
+  regressionWindowSize: Number(process.env.REGRESSION_WINDOW_SIZE || 30),
+  feedbackKp: Number(process.env.FEEDBACK_KP || 1.2),
+  derivativeKd: Number(process.env.DERIVATIVE_KD || 0.45),
+  maxDutyStep: Number(process.env.MAX_DUTY_STEP || 5),
+  smoothingBlend: Number(process.env.SMOOTHING_BLEND || 0.65),
+  sensorDropoutVoltage: Number(process.env.SENSOR_DROPOUT_VOLTAGE || 0.35),
+  overvoltageCutoff: Number(process.env.OVERVOLTAGE_CUTOFF || 28),
 };
