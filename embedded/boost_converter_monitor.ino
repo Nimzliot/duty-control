@@ -23,7 +23,6 @@ const char* DEVICE_NAME = "ESP32 Boost Converter";
 
 // PWM output configuration
 const int PWM_PIN = 25;
-const int PWM_CHANNEL = 0;
 const int PWM_FREQUENCY_HZ = 20000;
 const int PWM_RESOLUTION_BITS = 8;
 const int PWM_MAX_VALUE = (1 << PWM_RESOLUTION_BITS) - 1;
@@ -65,7 +64,7 @@ int dutyCycleToPwmValue(float dutyCycle) {
 void applyDutyCycle(float dutyCycle) {
   currentDutyCycle = clampFloat(dutyCycle, 0.0f, 100.0f);
   currentPwmValue = dutyCycleToPwmValue(currentDutyCycle);
-  ledcWrite(PWM_CHANNEL, currentPwmValue);
+  ledcWrite(PWM_PIN, currentPwmValue);
 }
 
 void connectToWiFi() {
@@ -262,8 +261,15 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(SENSOR_PIN, ADC_11db);
 
-  ledcSetup(PWM_CHANNEL, PWM_FREQUENCY_HZ, PWM_RESOLUTION_BITS);
-  ledcAttachPin(PWM_PIN, PWM_CHANNEL);
+  const bool pwmAttached = ledcAttach(PWM_PIN, PWM_FREQUENCY_HZ, PWM_RESOLUTION_BITS);
+
+  if (!pwmAttached) {
+    Serial.println("Failed to attach PWM to GPIO25.");
+    while (true) {
+      delay(1000);
+    }
+  }
+
   applyDutyCycle(currentDutyCycle);
 
   delay(1000);
