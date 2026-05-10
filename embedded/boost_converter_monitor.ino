@@ -2,23 +2,12 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 
-// =========================================================
-// AI-Based Duty Cycle Control for a Boost Converter
-// =========================================================
-// Flow:
-// 1. Read output voltage from the feedback divider on GPIO34
-// 2. Send measured voltage to the backend every 2 seconds
-// 3. Receive the predicted duty cycle from linear regression
-// 4. Update ESP32 PWM output on GPIO25
-// 5. Repeat continuously for closed-loop control
-// =========================================================
 
 // Wi-Fi and backend configuration
 const char* WIFI_SSID = "YOUR_WIFI_NAME";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 const char* BACKEND_URL = "http://192.168.1.100:5000/api/data";
 const char* HEARTBEAT_URL = "http://192.168.1.100:5000/api/data/heartbeat";
-const char* DEVICE_API_KEY = "replace-with-device-api-key";
 const char* DEVICE_NAME = "ESP32 Boost Converter";
 
 // PWM output configuration
@@ -165,7 +154,7 @@ String extractJsonString(const String& payload, const String& key, const String&
   return payload.substring(valueStart, valueEnd);
 }
 
-bool requestDutyCycle(float measuredVoltage, float& predictedDutyCycle, String& status) {
+bool requestDutyCycle(float measuredVoltage, float& backendDutyCycle, String& status) {
   ensureWiFiConnection();
 
   if (WiFi.status() != WL_CONNECTED) {
@@ -176,7 +165,6 @@ bool requestDutyCycle(float measuredVoltage, float& predictedDutyCycle, String& 
   HTTPClient http;
   http.begin(BACKEND_URL);
   http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-api-key", DEVICE_API_KEY);
 
   const String requestBody =
     "{\"voltage\":" + String(measuredVoltage, 3) + ",\"device_name\":\"" + String(DEVICE_NAME) + "\"}";
@@ -201,7 +189,7 @@ bool requestDutyCycle(float measuredVoltage, float& predictedDutyCycle, String& 
     return false;
   }
 
-  predictedDutyCycle = extractJsonNumber(responseBody, "duty_cycle", currentDutyCycle);
+  backendDutyCycle = extractJsonNumber(responseBody, "duty_cycle", currentDutyCycle);
   status = extractJsonString(responseBody, "status", "Stable");
   return true;
 }
@@ -216,7 +204,6 @@ void sendHeartbeat() {
   HTTPClient http;
   http.begin(HEARTBEAT_URL);
   http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-api-key", DEVICE_API_KEY);
 
   const String requestBody = "{\"device_name\":\"" + String(DEVICE_NAME) + "\"}";
   const int httpCode = http.POST(requestBody);
@@ -275,7 +262,7 @@ void setup() {
   delay(1000);
 
   Serial.println("====================================");
-  Serial.println("ESP32 AI Boost Converter Controller");
+  Serial.println("ESP32 Boost Converter Controller");
   Serial.println("Mode: Closed-loop PWM duty control");
   Serial.println("PWM Pin: GPIO25 | Sensor Pin: GPIO34");
   Serial.println("====================================");
@@ -298,11 +285,11 @@ void loop() {
   lastControlTime = currentTime;
 
   const float measuredVoltage = readVoltage();
-  float predictedDutyCycle = currentDutyCycle;
+  float backendDutyCycle = currentDutyCycle;
   String responseStatus = currentStatus;
 
-  if (requestDutyCycle(measuredVoltage, predictedDutyCycle, responseStatus)) {
-    applyDutyCycle(predictedDutyCycle);
+  if (requestDutyCycle(measuredVoltage, backendDutyCycle, responseStatus)) {
+    applyDutyCycle(backendDutyCycle);
     currentStatus = responseStatus;
   } else {
     currentStatus = responseStatus;

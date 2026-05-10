@@ -1,4 +1,3 @@
-import { env } from "../config/env.js";
 import { supabaseAdmin } from "../config/supabase.js";
 
 function extractBearerToken(header = "") {
@@ -9,9 +8,47 @@ function extractBearerToken(header = "") {
   return header.slice("Bearer ".length).trim();
 }
 
+function normalizeIp(ip = "") {
+  if (!ip) {
+    return "";
+  }
+
+  if (ip.startsWith("::ffff:")) {
+    return ip.slice("::ffff:".length);
+  }
+
+  return ip;
+}
+
+function isPrivateIpv4(ip) {
+  if (!ip) {
+    return false;
+  }
+
+  if (ip === "127.0.0.1") {
+    return true;
+  }
+
+  if (ip.startsWith("10.")) {
+    return true;
+  }
+
+  if (ip.startsWith("192.168.")) {
+    return true;
+  }
+
+  const secondOctet = Number(ip.split(".")[1]);
+  return ip.startsWith("172.") && secondOctet >= 16 && secondOctet <= 31;
+}
+
+function isTrustedDeviceRequest(req) {
+  const requestIp = normalizeIp(req.ip || req.socket?.remoteAddress || "");
+  return requestIp === "::1" || isPrivateIpv4(requestIp);
+}
+
 async function resolveDeviceOwner(req) {
   const requestedUserId = req.body?.user_id;
-  let query = supabaseAdmin.from("user_profiles").select("id").limit(1);
+  let query = supabaseAdmin.from("user_profiles").select("id").limit(2);
 
   if (requestedUserId) {
     query = query.eq("id", requestedUserId);
@@ -29,6 +66,14 @@ async function resolveDeviceOwner(req) {
 
   if (!resolvedUser) {
     return null;
+  }
+
+  if (!requestedUserId && data.length > 1) {
+    const error = new Error(
+      "Multiple app users exist. For this mini project, keep one user account or send a user_id when pairing a device.",
+    );
+    error.statusCode = 409;
+    throw error;
   }
 
   return resolvedUser.id;
@@ -80,11 +125,10 @@ export async function verifySupabaseTokenOrDevice(req, res, next) {
       return next();
     }
 
-    const deviceApiKey = req.headers["x-device-api-key"];
-
-    if (!deviceApiKey || deviceApiKey !== env.deviceApiKey) {
-      return res.status(401).json({
-        error: "Provide a Supabase token or a valid device API key.",
+    if (!isTrustedDeviceRequest(req)) {
+      return res.status(403).json({
+        error:
+          "Device requests without a user token are only allowed from the local network.",
       });
     }
 

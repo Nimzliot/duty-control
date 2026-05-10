@@ -38,25 +38,25 @@ boost covertor/
 
 - Users authenticate with Supabase Auth.
 - The React dashboard uses the Supabase session and calls the Express backend with a Supabase JWT.
-- The backend verifies the token, trains a lightweight regression model from the user's past readings, stores new readings, and returns predictions.
-- The ESP32 posts voltage readings to the backend every 2 seconds.
+- The backend verifies app users with Supabase JWTs, runs the control/ML logic, stores new readings, and returns predictions.
+- The ESP32 only posts voltage readings to the backend every 2 seconds and applies the duty cycle returned by the backend.
 
 ## AI Model Strategy
 
-The backend uses intelligent model selection instead of a single fixed model:
+The backend currently uses linear regression plus a warmup fallback:
 
-- Linear data: Linear Regression
-- Nonlinear data: Decision Tree Regressor
-- Higher-accuracy path for richer datasets: Random Forest Regressor
+- Warmup mode until enough samples exist
+- Linear regression after enough voltage and duty-cycle history is available
 
 Prediction target:
 
-- The next expected voltage is predicted from the current voltage using historical user readings.
+- The backend predicts the duty cycle needed for the current measured voltage using historical readings.
 
 Status rule:
 
-- If `voltage < predicted_voltage` -> `Increase Voltage`
-- Otherwise -> `Stable`
+- If voltage is below target -> `Increase Duty Cycle`
+- If voltage is above target -> `Reduce Duty Cycle`
+- If voltage is within tolerance -> `Stable`
 
 ## Setup Guide
 
@@ -116,7 +116,6 @@ Copy `backend/.env.example` to `backend/.env` and update:
 - `SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `FRONTEND_URL`
-- `DEVICE_API_KEY`
 
 ### 4. Configure the frontend
 
@@ -171,7 +170,7 @@ Open [`embedded/boost_converter_monitor.ino`](embedded/boost_converter_monitor.i
 - `WIFI_SSID`
 - `WIFI_PASSWORD`
 - `BACKEND_URL`
-- `DEVICE_API_KEY`
+- `HEARTBEAT_URL`
 
 Then upload the sketch to the ESP32.
 
@@ -182,9 +181,14 @@ Then upload the sketch to the ESP32.
 3. Power the ESP32.
 4. Watch the dashboard auto-refresh every 2 seconds.
 
+## Mini Project Notes
+
+- This project is set up so the ESP32 does not store a device API key or ML model.
+- Unauthenticated device ingestion is limited to local-network requests, which fits the same-Wi-Fi mini project setup.
+- For the simplest flow, create one app user first, then start the ESP32.
+
 ## Production Notes
 
-- Move `DEVICE_API_KEY` into a proper device registration table for multi-device deployments.
 - Use HTTPS in production.
-- Rotate API keys regularly.
-- Add server-side rate limiting and input validation for public deployments.
+- Add real device registration or mutual authentication before exposing device endpoints outside the local network.
+- Add server-side rate limiting and stronger input validation for public deployments.

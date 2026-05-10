@@ -18,7 +18,6 @@ export const env = {
   supabaseUrl: requireEnv("SUPABASE_URL"),
   supabaseAnonKey: requireEnv("SUPABASE_ANON_KEY"),
   supabaseServiceRoleKey: requireEnv("SUPABASE_SERVICE_ROLE_KEY"),
-  deviceApiKey: requireEnv("DEVICE_API_KEY"),
   targetVoltage: Number(process.env.TARGET_OUTPUT_VOLTAGE || 24),
   defaultDutyCycle: Number(process.env.DEFAULT_DUTY_CYCLE || 45),
   minDutyCycle: Number(process.env.MIN_DUTY_CYCLE || 10),

@@ -169,6 +169,9 @@ export async function ingestReadingHandler(req, res, next) {
     }
 
     const userId = req.auth.user.id;
+    const hardwareProfile = await getUserHardwareProfile(userId, req.auth.token);
+    const targetVoltage = hardwareProfile?.target_voltage ?? env.targetVoltage;
+
     await updateHeartbeat(
       userId,
       parseOptionalString(req.body?.device_name, "ESP32 Boost Converter"),
@@ -178,7 +181,7 @@ export async function ingestReadingHandler(req, res, next) {
       history,
       voltage,
       {
-        targetVoltage: env.targetVoltage,
+        targetVoltage,
         defaultDutyCycle: env.defaultDutyCycle,
         minDutyCycle: env.minDutyCycle,
         maxDutyCycle: env.maxDutyCycle,
@@ -198,7 +201,7 @@ export async function ingestReadingHandler(req, res, next) {
           voltage,
           duty_cycle: dutyCycle,
           pwm_value: pwmValue,
-          target_voltage: env.targetVoltage,
+          target_voltage: targetVoltage,
           ai_status: aiStatus,
           stability_score: stabilityScore,
           status,
@@ -215,7 +218,7 @@ export async function ingestReadingHandler(req, res, next) {
           voltage,
           duty_cycle: dutyCycle,
           pwm_value: pwmValue,
-          target_voltage: env.targetVoltage,
+          target_voltage: targetVoltage,
           ai_status: aiStatus,
           stability_score: stabilityScore,
           status,
@@ -236,7 +239,7 @@ export async function ingestReadingHandler(req, res, next) {
       status,
       ai_status: aiStatus,
       system_stability: systemStability,
-      target_voltage: env.targetVoltage,
+      target_voltage: targetVoltage,
       stability_score: stabilityScore,
       reading: insertResult.data,
       model: {
