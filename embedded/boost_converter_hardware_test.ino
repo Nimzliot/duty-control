@@ -7,8 +7,9 @@ const int PWM_MAX_VALUE = (1 << PWM_RESOLUTION_BITS) - 1;
 
 const int SENSOR_PIN = 34;
 const int ADC_RESOLUTION = 4095;
-const float ADC_REFERENCE_VOLTAGE = 3.3f;
 const float VOLTAGE_DIVIDER_RATIO = 5.0f;
+const float VOLTAGE_CALIBRATION_FACTOR = 1.0f;
+const int ADC_SATURATION_THRESHOLD = 4090;
 const int SAMPLE_COUNT = 20;
 
 const float TEST_DUTY_CYCLE = 60.0f;
@@ -51,10 +52,6 @@ int readAverageAdc() {
   return static_cast<int>(roundf(adcTotal / static_cast<float>(SAMPLE_COUNT)));
 }
 
-float adcToPinVoltage(int adcValue) {
-  return (adcValue / static_cast<float>(ADC_RESOLUTION)) * ADC_REFERENCE_VOLTAGE;
-}
-
 float pinVoltageToOutputVoltage(float pinVoltage) {
   return pinVoltage * VOLTAGE_DIVIDER_RATIO;
 }
@@ -90,6 +87,10 @@ void printReading(int adcValue, float pinVoltage, float outputVoltage) {
   Serial.print("Estimated Output  : ");
   Serial.print(outputVoltage, 3);
   Serial.println(" V");
+
+  if (adcValue >= ADC_SATURATION_THRESHOLD) {
+    Serial.println("Warning           : ADC saturated, divider ratio is too low for this voltage.");
+  }
 }
 
 void setup() {
@@ -122,8 +123,16 @@ void loop() {
   lastPrintTime = currentTime;
 
   const int adcValue = readAverageAdc();
-  const float pinVoltage = adcToPinVoltage(adcValue);
-  const float outputVoltage = pinVoltageToOutputVoltage(pinVoltage);
+  long milliVoltTotal = 0;
+
+  for (int sample = 0; sample < SAMPLE_COUNT; sample++) {
+    milliVoltTotal += analogReadMilliVolts(SENSOR_PIN);
+    delay(5);
+  }
+
+  const float pinVoltage = (milliVoltTotal / static_cast<float>(SAMPLE_COUNT)) / 1000.0f;
+  const float outputVoltage =
+    pinVoltageToOutputVoltage(pinVoltage) * VOLTAGE_CALIBRATION_FACTOR;
 
   printReading(adcValue, pinVoltage, outputVoltage);
 }

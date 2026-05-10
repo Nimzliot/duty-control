@@ -2,60 +2,48 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 
-// Wi-Fi and backend configuration
 const char* WIFI_SSID = "YOUR_WIFI_NAME";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 const char* BACKEND_URL = "http://192.168.1.100:5000/api/data";
 const char* HEARTBEAT_URL = "http://192.168.1.100:5000/api/data/heartbeat";
 const char* DEVICE_NAME = "ESP32 Boost Converter";
+const char* DEVICE_USER_ID = "";
 
-// PWM output configuration
 const int PWM_PIN = 25;
 const int PWM_FREQUENCY_HZ = 20000;
 const int PWM_RESOLUTION_BITS = 8;
 const int PWM_MAX_VALUE = (1 << PWM_RESOLUTION_BITS) - 1;
-const float MIN_DUTY_CYCLE = 10.0f;
-const float MAX_DUTY_CYCLE = 90.0f;
-const float STARTUP_DUTY_CYCLE = 35.0f;
-const float SAFE_FALLBACK_DUTY_CYCLE = 25.0f;
-const float DUTY_SLEW_LIMIT = 4.0f;
-const float DUTY_SMOOTHING_ALPHA = 0.65f;
 
-// Voltage sensing configuration
 const int SENSOR_PIN = 34;
 const int ADC_RESOLUTION = 4095;
-const float ADC_REFERENCE_VOLTAGE = 3.3f;
 const float VOLTAGE_DIVIDER_RATIO = 5.0f;
-const int SAMPLE_COUNT = 15;
-const int TRIM_COUNT = 2;
-const float VOLTAGE_FILTER_ALPHA = 0.7f;
-const float SENSOR_DROPOUT_VOLTAGE = 0.20f;
-const float MAX_SAMPLE_STEP_VOLTAGE = 4.0f;
-const float MAX_SAFE_OUTPUT_VOLTAGE = 28.0f;
+const float VOLTAGE_CALIBRATION_FACTOR = 1.0f;
+const int ADC_SATURATION_THRESHOLD = 4090;
 
-// Control loop timing
+const float MIN_DUTY = 10.0f;
+const float MAX_DUTY = 85.0f;
+const float START_DUTY = 35.0f;
+const float DUTY_STEP_LIMIT = 4.0f;
+const float FILTER_ALPHA = 0.7f;
+const float MAX_SAFE_VOLTAGE = 28.0f;
+
 const unsigned long CONTROL_INTERVAL_MS = 1000;
 const unsigned long HEARTBEAT_INTERVAL_MS = 5000;
-const unsigned long WIFI_RECONNECT_TIMEOUT_MS = 10000;
-const unsigned long HTTP_TIMEOUT_MS = 1500;
+
+float currentDuty = START_DUTY;
+float filteredVoltage = 0.0f;
+bool hasFilteredVoltage = false;
+int latestAdc = 0;
+float latestPinVoltage = 0.0f;
+bool latestAdcSaturated = false;
 unsigned long lastControlTime = 0;
 unsigned long lastHeartbeatTime = 0;
 
-// Control state
-float currentDutyCycle = STARTUP_DUTY_CYCLE;
-int currentPwmValue = 0;
-String currentStatus = "Initializing";
-float filteredVoltage = 0.0f;
-float lastValidVoltage = 0.0f;
-bool hasFilteredVoltage = false;
-int consecutiveInvalidReadings = 0;
-int consecutiveBackendFailures = 0;
-
 struct VoltageSample {
-  int rawAdc;
+  int adc;
   float pinVoltage;
   float outputVoltage;
-  bool valid;
+  bool saturated;
 };
 
 float clampFloat(float value, float minValue, float maxValue) {
@@ -70,37 +58,16 @@ float clampFloat(float value, float minValue, float maxValue) {
   return value;
 }
 
-float blendFloat(float previousValue, float nextValue, float alpha) {
-  return previousValue * alpha + nextValue * (1.0f - alpha);
+int dutyToPwm(float duty) {
+  return static_cast<int>(roundf((duty / 100.0f) * PWM_MAX_VALUE));
 }
 
-int dutyCycleToPwmValue(float dutyCycle) {
-  return static_cast<int>(roundf((dutyCycle / 100.0f) * PWM_MAX_VALUE));
+void applyDuty(float duty) {
+  currentDuty = clampFloat(duty, MIN_DUTY, MAX_DUTY);
+  ledcWrite(PWM_PIN, dutyToPwm(currentDuty));
 }
 
-void applyDutyCycle(float dutyCycle) {
-  currentDutyCycle = clampFloat(dutyCycle, MIN_DUTY_CYCLE, MAX_DUTY_CYCLE);
-  currentPwmValue = dutyCycleToPwmValue(currentDutyCycle);
-  ledcWrite(PWM_PIN, currentPwmValue);
-}
-
-void applySmoothedDutyCycle(float requestedDutyCycle) {
-  const float boundedRequest = clampFloat(requestedDutyCycle, MIN_DUTY_CYCLE, MAX_DUTY_CYCLE);
-  const float blendedDutyCycle = blendFloat(
-    currentDutyCycle,
-    boundedRequest,
-    DUTY_SMOOTHING_ALPHA,
-  );
-  const float limitedDutyCycle = clampFloat(
-    blendedDutyCycle,
-    currentDutyCycle - DUTY_SLEW_LIMIT,
-    currentDutyCycle + DUTY_SLEW_LIMIT,
-  );
-
-  applyDutyCycle(limitedDutyCycle);
-}
-
-void connectToWiFi() {
+void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
@@ -116,162 +83,69 @@ void connectToWiFi() {
   Serial.println(WiFi.localIP());
 }
 
-void ensureWiFiConnection() {
-  if (WiFi.status() == WL_CONNECTED) {
-    return;
-  }
-
-  Serial.println("Wi-Fi disconnected. Reconnecting...");
-  WiFi.disconnect();
-  WiFi.reconnect();
-
-  const unsigned long reconnectStart = millis();
-
-  while (
-    WiFi.status() != WL_CONNECTED &&
-    millis() - reconnectStart < WIFI_RECONNECT_TIMEOUT_MS
-  ) {
-    delay(250);
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("Wi-Fi reconnected.");
-  } else {
-    Serial.println("Wi-Fi reconnect attempt timed out.");
-  }
-}
-
-void sortSamples(int* values, int count) {
-  for (int index = 0; index < count - 1; index++) {
-    for (int nextIndex = index + 1; nextIndex < count; nextIndex++) {
-      if (values[nextIndex] < values[index]) {
-        const int temp = values[index];
-        values[index] = values[nextIndex];
-        values[nextIndex] = temp;
-      }
-    }
-  }
-}
-
-VoltageSample readVoltageSample() {
-  int samples[SAMPLE_COUNT];
-
-  for (int sample = 0; sample < SAMPLE_COUNT; sample++) {
-    samples[sample] = analogRead(SENSOR_PIN);
-    delay(4);
-  }
-
-  sortSamples(samples, SAMPLE_COUNT);
-
+VoltageSample readVoltage() {
   long adcTotal = 0;
-  int usedSamples = 0;
+  long milliVoltTotal = 0;
+  const int sampleCount = 10;
 
-  for (int sample = TRIM_COUNT; sample < SAMPLE_COUNT - TRIM_COUNT; sample++) {
-    adcTotal += samples[sample];
-    usedSamples += 1;
+  for (int index = 0; index < sampleCount; index++) {
+    adcTotal += analogRead(SENSOR_PIN);
+    milliVoltTotal += analogReadMilliVolts(SENSOR_PIN);
+    delay(5);
   }
 
-  const int adcAverage = static_cast<int>(roundf(adcTotal / static_cast<float>(usedSamples)));
-  const float pinVoltage =
-    (adcAverage / static_cast<float>(ADC_RESOLUTION)) * ADC_REFERENCE_VOLTAGE;
-  const float outputVoltage = pinVoltage * VOLTAGE_DIVIDER_RATIO;
-  const bool valid = pinVoltage >= 0.0f && pinVoltage <= ADC_REFERENCE_VOLTAGE + 0.05f;
+  const int adcAverage = static_cast<int>(roundf(adcTotal / static_cast<float>(sampleCount)));
+  const float pinVoltage = (milliVoltTotal / static_cast<float>(sampleCount)) / 1000.0f;
+  const float outputVoltage = pinVoltage * VOLTAGE_DIVIDER_RATIO * VOLTAGE_CALIBRATION_FACTOR;
 
-  return {
-    adcAverage,
-    pinVoltage,
-    outputVoltage,
-    valid,
-  };
+  latestAdc = adcAverage;
+  latestPinVoltage = pinVoltage;
+  latestAdcSaturated = adcAverage >= ADC_SATURATION_THRESHOLD;
+
+  return { adcAverage, pinVoltage, outputVoltage, latestAdcSaturated };
 }
 
-bool updateFilteredVoltage(const VoltageSample& sample, float& stableVoltage) {
-  if (!sample.valid) {
-    consecutiveInvalidReadings += 1;
-    stableVoltage = hasFilteredVoltage ? filteredVoltage : 0.0f;
-    return false;
-  }
-
-  if (sample.outputVoltage <= SENSOR_DROPOUT_VOLTAGE && lastValidVoltage > 2.0f) {
-    consecutiveInvalidReadings += 1;
-    stableVoltage = filteredVoltage;
-    return false;
-  }
-
-  if (
-    hasFilteredVoltage &&
-    fabsf(sample.outputVoltage - filteredVoltage) > MAX_SAMPLE_STEP_VOLTAGE &&
-    sample.outputVoltage < filteredVoltage
-  ) {
-    consecutiveInvalidReadings += 1;
-    stableVoltage = filteredVoltage;
-    return false;
-  }
-
-  consecutiveInvalidReadings = 0;
-
+float filterVoltage(float voltage) {
   if (!hasFilteredVoltage) {
-    filteredVoltage = sample.outputVoltage;
+    filteredVoltage = voltage;
     hasFilteredVoltage = true;
   } else {
-    filteredVoltage = blendFloat(filteredVoltage, sample.outputVoltage, VOLTAGE_FILTER_ALPHA);
+    filteredVoltage = FILTER_ALPHA * filteredVoltage + (1.0f - FILTER_ALPHA) * voltage;
   }
 
-  lastValidVoltage = filteredVoltage;
-  stableVoltage = filteredVoltage;
-  return true;
+  return filteredVoltage;
 }
 
-float extractJsonNumber(const String& payload, const String& key, float fallbackValue) {
-  const String pattern = "\"" + key + "\":";
-  const int start = payload.indexOf(pattern);
+float extractDutyCycle(const String& response, float fallbackDuty) {
+  const String pattern = "\"duty_cycle\":";
+  const int start = response.indexOf(pattern);
 
   if (start < 0) {
-    return fallbackValue;
+    return fallbackDuty;
   }
 
-  int valueStart = start + pattern.length();
-
-  while (valueStart < payload.length() && payload[valueStart] == ' ') {
-    valueStart++;
-  }
-
-  int valueEnd = valueStart;
-
-  while (valueEnd < payload.length()) {
-    const char current = payload[valueEnd];
-
-    if ((current < '0' || current > '9') && current != '.' && current != '-') {
-      break;
-    }
-
-    valueEnd++;
-  }
-
-  return payload.substring(valueStart, valueEnd).toFloat();
+  return response.substring(start + pattern.length()).toFloat();
 }
 
-String extractJsonString(const String& payload, const String& key, const String& fallbackValue) {
-  const String pattern = "\"" + key + "\":\"";
-  const int start = payload.indexOf(pattern);
+String extractStatus(const String& response, const String& fallbackStatus) {
+  const String pattern = "\"status\":\"";
+  const int start = response.indexOf(pattern);
 
   if (start < 0) {
-    return fallbackValue;
+    return fallbackStatus;
   }
 
   const int valueStart = start + pattern.length();
-  const int valueEnd = payload.indexOf("\"", valueStart);
+  const int valueEnd = response.indexOf("\"", valueStart);
 
   if (valueEnd < 0) {
-    return fallbackValue;
+    return fallbackStatus;
   }
 
-  return payload.substring(valueStart, valueEnd);
+  return response.substring(valueStart, valueEnd);
 }
 
-bool requestDutyCycle(float measuredVoltage, float& backendDutyCycle, String& status) {
-  ensureWiFiConnection();
-
+bool requestDuty(float voltage, float& backendDuty, String& status) {
   if (WiFi.status() != WL_CONNECTED) {
     status = "Offline";
     return false;
@@ -279,117 +153,91 @@ bool requestDutyCycle(float measuredVoltage, float& backendDutyCycle, String& st
 
   HTTPClient http;
   http.begin(BACKEND_URL);
-  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(1500);
   http.addHeader("Content-Type", "application/json");
 
-  const String requestBody =
-    "{\"voltage\":" + String(measuredVoltage, 3) + ",\"device_name\":\"" + String(DEVICE_NAME) + "\"}";
-  const int httpCode = http.POST(requestBody);
+  String body =
+    "{\"voltage\":" + String(voltage, 3) + ",\"device_name\":\"" + String(DEVICE_NAME) + "\"";
+
+  if (String(DEVICE_USER_ID).length() > 0) {
+    body += ",\"user_id\":\"" + String(DEVICE_USER_ID) + "\"";
+  }
+
+  body += "}";
+
+  const int httpCode = http.POST(body);
 
   if (httpCode <= 0) {
     Serial.print("HTTP POST failed: ");
     Serial.println(http.errorToString(httpCode));
     http.end();
     status = "HTTP Error";
-    consecutiveBackendFailures += 1;
     return false;
   }
 
-  const String responseBody = http.getString();
+  const String response = http.getString();
   http.end();
 
   if (httpCode < 200 || httpCode >= 300) {
     Serial.print("Backend returned HTTP ");
     Serial.println(httpCode);
-    Serial.println(responseBody);
+    Serial.println(response);
     status = "Backend Error";
-    consecutiveBackendFailures += 1;
     return false;
   }
 
-  backendDutyCycle = extractJsonNumber(responseBody, "duty_cycle", currentDutyCycle);
-  status = extractJsonString(responseBody, "status", "Stable");
-  consecutiveBackendFailures = 0;
+  backendDuty = extractDutyCycle(response, currentDuty);
+  status = extractStatus(response, "Stable");
   return true;
 }
 
 void sendHeartbeat() {
-  ensureWiFiConnection();
-
   if (WiFi.status() != WL_CONNECTED) {
     return;
   }
 
   HTTPClient http;
   http.begin(HEARTBEAT_URL);
-  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(1500);
   http.addHeader("Content-Type", "application/json");
 
-  const String requestBody = "{\"device_name\":\"" + String(DEVICE_NAME) + "\"}";
-  const int httpCode = http.POST(requestBody);
+  String body = "{\"device_name\":\"" + String(DEVICE_NAME) + "\"";
 
-  if (httpCode <= 0) {
-    Serial.print("Heartbeat failed: ");
-    Serial.println(http.errorToString(httpCode));
-    http.end();
-    return;
+  if (String(DEVICE_USER_ID).length() > 0) {
+    body += ",\"user_id\":\"" + String(DEVICE_USER_ID) + "\"";
   }
 
-  if (httpCode < 200 || httpCode >= 300) {
-    Serial.print("Heartbeat HTTP ");
-    Serial.println(httpCode);
-    Serial.println(http.getString());
-    http.end();
-    return;
-  }
-
+  body += "}";
+  http.POST(body);
   http.end();
 }
 
-void handleSafety(float voltage) {
-  if (voltage >= MAX_SAFE_OUTPUT_VOLTAGE) {
-    applyDutyCycle(MIN_DUTY_CYCLE);
-    currentStatus = "Overvoltage Protection";
-    return;
-  }
-
-  if (consecutiveInvalidReadings >= 3) {
-    applyDutyCycle(SAFE_FALLBACK_DUTY_CYCLE);
-    currentStatus = "Sensor Fault Hold";
-    return;
-  }
-
-  if (consecutiveBackendFailures >= 4) {
-    applyDutyCycle(SAFE_FALLBACK_DUTY_CYCLE);
-    currentStatus = "Backend Timeout Hold";
-  }
-}
-
-void printControlState(const VoltageSample& sample, float stableVoltage) {
+void printState(float voltage, const String& status) {
   Serial.println("------------------------------------");
   Serial.print("Raw ADC          : ");
-  Serial.println(sample.rawAdc);
+  Serial.println(latestAdc);
 
   Serial.print("GPIO34 Voltage   : ");
-  Serial.print(sample.pinVoltage, 3);
+  Serial.print(latestPinVoltage, 3);
   Serial.println(" V");
 
   Serial.print("Measured Voltage : ");
-  Serial.print(stableVoltage, 3);
+  Serial.print(voltage, 3);
   Serial.println(" V");
 
   Serial.print("Duty Cycle       : ");
-  Serial.print(currentDutyCycle, 2);
+  Serial.print(currentDuty, 2);
   Serial.println(" %");
 
   Serial.print("PWM Value        : ");
-  Serial.println(currentPwmValue);
-
-  Serial.print("Invalid Samples  : ");
-  Serial.println(consecutiveInvalidReadings);
+  Serial.println(dutyToPwm(currentDuty));
 
   Serial.print("System Status    : ");
-  Serial.println(currentStatus);
+  Serial.println(status);
+
+  if (latestAdcSaturated) {
+    Serial.println("Warning          : ADC saturated, increase divider ratio or lower GPIO34 voltage.");
+  }
 }
 
 void setup() {
@@ -407,17 +255,14 @@ void setup() {
     }
   }
 
-  applyDutyCycle(STARTUP_DUTY_CYCLE);
-  delay(1000);
+  applyDuty(START_DUTY);
 
   Serial.println("====================================");
   Serial.println("ESP32 Boost Converter Controller");
-  Serial.println("Mode: Closed-loop PWM duty control");
-  Serial.println("PWM Pin: GPIO25 | Sensor Pin: GPIO34");
-  Serial.println("Features: filtered sensing, slew-limited PWM, safety hold");
+  Serial.println("Simple Wi-Fi backend control");
   Serial.println("====================================");
 
-  connectToWiFi();
+  connectWiFi();
 }
 
 void loop() {
@@ -434,32 +279,33 @@ void loop() {
 
   lastControlTime = currentTime;
 
-  const VoltageSample sample = readVoltageSample();
-  float stableVoltage = hasFilteredVoltage ? filteredVoltage : 0.0f;
-  const bool validSample = updateFilteredVoltage(sample, stableVoltage);
+  const VoltageSample sample = readVoltage();
+  const float stableVoltage = filterVoltage(sample.outputVoltage);
 
-  if (!validSample) {
-    handleSafety(stableVoltage);
-    printControlState(sample, stableVoltage);
+  if (sample.saturated) {
+    applyDuty(MIN_DUTY);
+    printState(stableVoltage, "Sensor Saturated");
     return;
   }
 
-  if (stableVoltage >= MAX_SAFE_OUTPUT_VOLTAGE) {
-    handleSafety(stableVoltage);
-    printControlState(sample, stableVoltage);
+  if (stableVoltage >= MAX_SAFE_VOLTAGE) {
+    applyDuty(MIN_DUTY);
+    printState(stableVoltage, "Overvoltage Protection");
     return;
   }
 
-  float backendDutyCycle = currentDutyCycle;
-  String responseStatus = currentStatus;
+  float backendDuty = currentDuty;
+  String status = "Idle";
 
-  if (requestDutyCycle(stableVoltage, backendDutyCycle, responseStatus)) {
-    applySmoothedDutyCycle(backendDutyCycle);
-    currentStatus = responseStatus;
-  } else {
-    currentStatus = responseStatus;
-    handleSafety(stableVoltage);
+  if (requestDuty(stableVoltage, backendDuty, status)) {
+    const float smoothedDuty = 0.7f * currentDuty + 0.3f * backendDuty;
+    const float limitedDuty = clampFloat(
+      smoothedDuty,
+      currentDuty - DUTY_STEP_LIMIT,
+      currentDuty + DUTY_STEP_LIMIT
+    );
+    applyDuty(limitedDuty);
   }
 
-  printControlState(sample, stableVoltage);
+  printState(stableVoltage, status);
 }

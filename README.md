@@ -171,6 +171,7 @@ Open [`embedded/boost_converter_monitor.ino`](embedded/boost_converter_monitor.i
 - `WIFI_PASSWORD`
 - `BACKEND_URL`
 - `HEARTBEAT_URL`
+- `DEVICE_USER_ID` if you have more than one app user in Supabase
 
 Then upload the sketch to the ESP32.
 
@@ -180,6 +181,19 @@ Then upload the sketch to the ESP32.
 2. Open the dashboard.
 3. Power the ESP32.
 4. Watch the dashboard auto-refresh every 2 seconds.
+
+## Hardware Troubleshooting
+
+- If the dashboard is stuck at `16.5 V`, the ESP32 ADC is saturated and GPIO34 is effectively seeing full-scale voltage.
+- For a real converter output of `8 V` with a `5.0` divider ratio, GPIO34 should be about `1.6 V`, not `3.3 V`.
+- Open Serial Monitor at `115200` and check:
+  - `Raw ADC`
+  - `GPIO34 Voltage`
+  - `Measured Voltage`
+  - `Warning: ADC saturated`
+- If `Raw ADC` is near `4095`, fix the resistor divider or wiring before trusting the dashboard.
+- If the multimeter voltage and serial voltage are close but not exact, tune `VOLTAGE_CALIBRATION_FACTOR`.
+- If you have multiple users in Supabase, set `DEVICE_USER_ID` in the ESP32 sketch so readings go to the correct dashboard.
 
 ## Mini Project Notes
 
