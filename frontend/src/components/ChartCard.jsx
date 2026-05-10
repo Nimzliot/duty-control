@@ -1,19 +1,26 @@
 function buildPath(data, width, height, accessor) {
-  if (data.length === 0) {
+  const points = data
+    .map((item, index) => ({
+      index,
+      value: accessor(item),
+    }))
+    .filter((point) => Number.isFinite(point.value));
+
+  if (points.length === 0) {
     return "";
   }
 
-  const values = data.map(accessor);
+  const values = points.map((point) => point.value);
   const min = Math.min(...values);
   const max = Math.max(...values);
   const range = max - min || 1;
 
-  return data
-    .map((item, index) => {
-      const x = (index / Math.max(data.length - 1, 1)) * width;
-      const normalized = (accessor(item) - min) / range;
+  return points
+    .map((point, pointIndex) => {
+      const x = (point.index / Math.max(data.length - 1, 1)) * width;
+      const normalized = (point.value - min) / range;
       const y = height - normalized * height;
-      return `${index === 0 ? "M" : "L"} ${x} ${y}`;
+      return `${pointIndex === 0 ? "M" : "L"} ${x} ${y}`;
     })
     .join(" ");
 }

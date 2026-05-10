@@ -21,6 +21,16 @@ function parseOptionalString(value, fallbackValue) {
   return trimmedValue || fallbackValue;
 }
 
+function parseControllerMode(value, fallbackValue = env.defaultControllerMode) {
+  const normalizedValue = parseOptionalString(value, fallbackValue).toUpperCase();
+
+  if (normalizedValue === "PID") {
+    return "PID";
+  }
+
+  return "LINEAR_REGRESSION";
+}
+
 function getHeartbeatStatus(lastHeartbeatAt) {
   if (!lastHeartbeatAt) {
     return {
@@ -49,7 +59,7 @@ async function getRecentReadingsForUser(userId, limit = 200) {
   const { data, error } = await supabaseAdmin
     .from("readings")
     .select(
-      "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, created_at",
+      "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, controller_mode, created_at",
     )
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
@@ -67,8 +77,8 @@ function dutyCycleToPwmValue(dutyCycle) {
   return Math.round((dutyCycle / 100) * pwmMaxValue);
 }
 
-function buildStatus(voltage) {
-  const error = env.targetVoltage - voltage;
+function buildStatus(voltage, targetVoltage) {
+  const error = targetVoltage - voltage;
   const stable = Math.abs(error) <= env.stabilityTolerance;
 
   if (stable) {
@@ -81,7 +91,7 @@ function buildStatus(voltage) {
 
   const stabilityScore = Math.max(
     0,
-    100 - Math.abs((error / env.targetVoltage) * 100),
+    100 - Math.abs((error / targetVoltage) * 100),
   );
 
   return {
@@ -125,6 +135,93 @@ function summarizeReadings(readings) {
   };
 }
 
+function summarizeControllerPerformance(readings, controllerMode) {
+  const filteredReadings = readings.filter(
+    (reading) => parseControllerMode(reading.controller_mode) === controllerMode,
+  );
+
+  if (!filteredReadings.length) {
+    return null;
+  }
+
+  const totalVoltageError = filteredReadings.reduce(
+    (sum, reading) => sum + Math.abs(Number(reading.target_voltage) - Number(reading.voltage)),
+    0,
+  );
+  const totalDutyMovement = filteredReadings.reduce((sum, reading, index) => {
+    if (index === 0) {
+      return sum;
+    }
+
+    return sum + Math.abs(reading.duty_cycle - filteredReadings[index - 1].duty_cycle);
+  }, 0);
+  const summary = summarizeReadings(filteredReadings);
+
+  return {
+    controllerMode,
+    samples: filteredReadings.length,
+    averageVoltageError: Number((totalVoltageError / filteredReadings.length).toFixed(3)),
+    averageDutyMovement: Number(
+      (
+        totalDutyMovement /
+        Math.max(filteredReadings.length - 1, 1)
+      ).toFixed(3),
+    ),
+    stabilityRate: summary.stabilityRate,
+    averageVoltage: summary.averageVoltage,
+    averageDutyCycle: summary.averageDutyCycle,
+  };
+}
+
+function buildComparisonChartData(readings) {
+  const controllers = {
+    LINEAR_REGRESSION: readings.filter(
+      (reading) => parseControllerMode(reading.controller_mode) === "LINEAR_REGRESSION",
+    ),
+    PID: readings.filter((reading) => parseControllerMode(reading.controller_mode) === "PID"),
+  };
+  const maxSamples = Math.max(controllers.LINEAR_REGRESSION.length, controllers.PID.length);
+
+  return Array.from({ length: maxSamples }, (_, index) => {
+    const linearReading = controllers.LINEAR_REGRESSION[index];
+    const pidReading = controllers.PID[index];
+
+    return {
+      sample: index + 1,
+      linearVoltageError: linearReading
+        ? Number(Math.abs(linearReading.target_voltage - linearReading.voltage).toFixed(3))
+        : null,
+      pidVoltageError: pidReading
+        ? Number(Math.abs(pidReading.target_voltage - pidReading.voltage).toFixed(3))
+        : null,
+      linearDutyCycle: linearReading ? Number(linearReading.duty_cycle.toFixed(2)) : null,
+      pidDutyCycle: pidReading ? Number(pidReading.duty_cycle.toFixed(2)) : null,
+    };
+  });
+}
+
+function buildControllerComparison(readings) {
+  const linearRegression = summarizeControllerPerformance(readings, "LINEAR_REGRESSION");
+  const pid = summarizeControllerPerformance(readings, "PID");
+  const comparisonReady = Boolean(linearRegression && pid);
+  let preferredController = null;
+
+  if (comparisonReady) {
+    preferredController =
+      pid.averageVoltageError < linearRegression.averageVoltageError
+        ? "PID"
+        : "LINEAR_REGRESSION";
+  }
+
+  return {
+    comparisonReady,
+    preferredController,
+    linearRegression,
+    pid,
+    chartData: buildComparisonChartData(readings),
+  };
+}
+
 async function updateHeartbeat(userId, deviceName = "ESP32 Boost Converter") {
   const { data, error } = await supabaseAdmin
     .from("user_profiles")
@@ -135,7 +232,7 @@ async function updateHeartbeat(userId, deviceName = "ESP32 Boost Converter") {
       updated_at: new Date().toISOString(),
     })
     .eq("id", userId)
-    .select("id, device_name, last_heartbeat_at, hardware_status, target_voltage")
+    .select("id, device_name, last_heartbeat_at, hardware_status, target_voltage, controller_mode")
     .single();
 
   if (error) {
@@ -149,7 +246,7 @@ async function getUserHardwareProfile(userId, token) {
   const client = token ? createUserScopedSupabase(token) : supabaseAdmin;
   const { data, error } = await client
     .from("user_profiles")
-    .select("id, device_name, target_voltage, last_heartbeat_at, hardware_status")
+    .select("id, device_name, target_voltage, last_heartbeat_at, hardware_status, controller_mode")
     .eq("id", userId)
     .single();
 
@@ -171,6 +268,7 @@ export async function ingestReadingHandler(req, res, next) {
     const userId = req.auth.user.id;
     const hardwareProfile = await getUserHardwareProfile(userId, req.auth.token);
     const targetVoltage = hardwareProfile?.target_voltage ?? env.targetVoltage;
+    const controllerMode = parseControllerMode(hardwareProfile?.controller_mode);
 
     await updateHeartbeat(
       userId,
@@ -185,10 +283,15 @@ export async function ingestReadingHandler(req, res, next) {
         defaultDutyCycle: env.defaultDutyCycle,
         minDutyCycle: env.minDutyCycle,
         maxDutyCycle: env.maxDutyCycle,
+        controllerMode,
+        pidKp: env.pidKp,
+        pidKi: env.pidKi,
+        pidKd: env.pidKd,
+        pidIntegralLimit: env.pidIntegralLimit,
       },
     );
     const pwmValue = dutyCycleToPwmValue(dutyCycle);
-    const { status, systemStability, stabilityScore } = buildStatus(voltage);
+    const { status, systemStability, stabilityScore } = buildStatus(voltage, targetVoltage);
 
     let insertResult;
 
@@ -204,10 +307,11 @@ export async function ingestReadingHandler(req, res, next) {
           target_voltage: targetVoltage,
           ai_status: aiStatus,
           stability_score: stabilityScore,
+          controller_mode: controllerMode,
           status,
         })
         .select(
-          "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, created_at",
+          "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, controller_mode, created_at",
         )
         .single();
     } else {
@@ -221,10 +325,11 @@ export async function ingestReadingHandler(req, res, next) {
           target_voltage: targetVoltage,
           ai_status: aiStatus,
           stability_score: stabilityScore,
+          controller_mode: controllerMode,
           status,
         })
         .select(
-          "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, created_at",
+          "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, controller_mode, created_at",
         )
         .single();
     }
@@ -243,7 +348,8 @@ export async function ingestReadingHandler(req, res, next) {
       stability_score: stabilityScore,
       reading: insertResult.data,
       model: {
-        selectedModel: "Linear Regression",
+        selectedModel: controllerMode === "PID" ? "PID" : "Linear Regression",
+        controllerMode,
         ...diagnostics,
       },
     });
@@ -264,6 +370,7 @@ export async function heartbeatHandler(req, res, next) {
       hardware: {
         deviceName: profile.device_name,
         targetVoltage: profile.target_voltage,
+        controllerMode: parseControllerMode(profile.controller_mode),
         ...heartbeat,
       },
     });
@@ -278,7 +385,7 @@ export async function getUserReadingsHandler(req, res, next) {
     const { data, error } = await supabase
       .from("readings")
       .select(
-        "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, created_at",
+        "id, user_id, voltage, duty_cycle, pwm_value, target_voltage, ai_status, stability_score, status, controller_mode, created_at",
       )
       .order("created_at", { ascending: false })
       .limit(50);
@@ -298,22 +405,54 @@ export async function getUserReadingsHandler(req, res, next) {
         dutyCycle: reading.duty_cycle,
         pwmValue: reading.pwm_value,
         stabilityScore: reading.stability_score,
+        controllerMode: parseControllerMode(reading.controller_mode),
       }));
+    const comparison = buildControllerComparison(data || []);
 
     res.json({
       latest,
       readings: data || [],
       chartData,
       analytics: summarizeReadings(data || []),
+      comparison,
       device: {
         targetVoltage: hardwareProfile?.target_voltage ?? env.targetVoltage,
         pwmResolutionBits: env.pwmResolutionBits,
         pwmMaxValue: 2 ** env.pwmResolutionBits - 1,
+        controllerMode: parseControllerMode(hardwareProfile?.controller_mode),
         hardware: {
           deviceName: hardwareProfile?.device_name ?? "ESP32 Boost Converter",
           ...heartbeat,
         },
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateControllerModeHandler(req, res, next) {
+  try {
+    const controllerMode = parseControllerMode(req.body?.controller_mode);
+    const supabase = createUserScopedSupabase(req.auth.token);
+    const { data, error } = await supabase
+      .from("user_profiles")
+      .update({
+        controller_mode: controllerMode,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", req.auth.user.id)
+      .select("id, controller_mode, target_voltage")
+      .single();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    res.json({
+      ok: true,
+      controllerMode: parseControllerMode(data.controller_mode),
+      targetVoltage: data.target_voltage,
     });
   } catch (error) {
     next(error);

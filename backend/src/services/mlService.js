@@ -79,7 +79,25 @@ function estimateWarmupDutyCycle(currentVoltage, config, lastDutyCycle = null) {
   );
 }
 
-export function predictDutyCycle(readings, currentVoltage, config) {
+function summarizePidHistory(readings, targetVoltage, integralLimit) {
+  const recentReadings = readings.slice(-12);
+  const errors = recentReadings.map((reading) => targetVoltage - Number(reading.voltage));
+  const lastError = errors.length > 0 ? errors[errors.length - 1] : 0;
+  const previousError = errors.length > 1 ? errors[errors.length - 2] : lastError;
+  const integral = clamp(
+    errors.reduce((sum, error) => sum + error, 0),
+    -integralLimit,
+    integralLimit,
+  );
+
+  return {
+    lastError,
+    previousError,
+    integral,
+  };
+}
+
+export function predictLinearRegressionDutyCycle(readings, currentVoltage, config) {
   const pairs = buildTrainingPairs(readings);
   const latestDutyCycle =
     readings.length > 0 ? Number(readings[readings.length - 1].duty_cycle) : null;
@@ -123,4 +141,49 @@ export function predictDutyCycle(readings, currentVoltage, config) {
       selectionReason: "Duty cycle predicted from voltage feedback using linear regression",
     },
   };
+}
+
+export function predictPidDutyCycle(readings, currentVoltage, config) {
+  const latestDutyCycle =
+    readings.length > 0 ? Number(readings[readings.length - 1].duty_cycle) : config.defaultDutyCycle;
+  const { lastError, previousError, integral } = summarizePidHistory(
+    readings,
+    config.targetVoltage,
+    config.pidIntegralLimit,
+  );
+  const currentError = config.targetVoltage - currentVoltage;
+  const derivative = currentError - previousError;
+  const correction =
+    config.pidKp * currentError + config.pidKi * integral + config.pidKd * derivative;
+  const dutyCycle = clamp(
+    latestDutyCycle + correction,
+    config.minDutyCycle,
+    config.maxDutyCycle,
+  );
+
+  return {
+    dutyCycle: Number(dutyCycle.toFixed(2)),
+    aiStatus: "PID Controller",
+    diagnostics: {
+      model: "PID",
+      trainingSamples: readings.length,
+      r2: null,
+      kp: config.pidKp,
+      ki: config.pidKi,
+      kd: config.pidKd,
+      integral: Number(integral.toFixed(4)),
+      derivative: Number(derivative.toFixed(4)),
+      lastError: Number(lastError.toFixed(4)),
+      currentError: Number(currentError.toFixed(4)),
+      selectionReason: "Duty cycle updated using proportional, integral, and derivative error terms",
+    },
+  };
+}
+
+export function predictDutyCycle(readings, currentVoltage, config) {
+  if (config.controllerMode === "PID") {
+    return predictPidDutyCycle(readings, currentVoltage, config);
+  }
+
+  return predictLinearRegressionDutyCycle(readings, currentVoltage, config);
 }

@@ -7,7 +7,12 @@ import { useAuth } from "../contexts/AuthContext";
 
 export function AnalyticsPage() {
   const { signOut } = useAuth();
-  const [snapshot, setSnapshot] = useState({ readings: [], chartData: [], analytics: null });
+  const [snapshot, setSnapshot] = useState({
+    readings: [],
+    chartData: [],
+    analytics: null,
+    comparison: null,
+  });
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -45,11 +50,14 @@ export function AnalyticsPage() {
   }, [signOut]);
 
   const analytics = snapshot.analytics || {};
+  const comparison = snapshot.comparison || {};
+  const linearRegression = comparison.linearRegression;
+  const pid = comparison.pid;
 
   return (
     <AppLayout
       title="Analytics"
-      subtitle="Longer-view monitoring for how the AI controller is shaping duty-cycle behavior, voltage regulation, and system stability."
+      subtitle="Longer-view monitoring for voltage regulation, system stability, and real comparison between the PID controller and backend linear-regression controller."
     >
       {error ? (
         <div className="rounded-3xl border border-zinc-300 bg-zinc-100 px-5 py-4 text-sm text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
@@ -85,6 +93,29 @@ export function AnalyticsPage() {
         />
       </section>
 
+      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <MetricCard
+          label="Comparison Status"
+          value={comparison.comparisonReady ? "Ready" : "Collect More Data"}
+          hint="Run both controller modes to unlock a real PID vs linear-regression comparison."
+        />
+        <MetricCard
+          label="Linear Avg Error"
+          value={`${linearRegression?.averageVoltageError?.toFixed?.(3) ?? "--"} V`}
+          hint="Mean absolute voltage error from real linear-regression runs."
+        />
+        <MetricCard
+          label="PID Avg Error"
+          value={`${pid?.averageVoltageError?.toFixed?.(3) ?? "--"} V`}
+          hint="Mean absolute voltage error from real PID runs."
+        />
+        <MetricCard
+          label="Preferred Controller"
+          value={comparison.preferredController?.replaceAll("_", " ") || "--"}
+          hint="Lower voltage error wins when both controller datasets exist."
+        />
+      </section>
+
       <div className="grid gap-6 2xl:grid-cols-2">
         <ChartCard
           title="Voltage and stability"
@@ -103,6 +134,44 @@ export function AnalyticsPage() {
           lines={[
             { label: "Duty Cycle", color: "#18181b", accessor: (item) => item.dutyCycle },
             { label: "PWM", color: "#a1a1aa", accessor: (item) => item.pwmValue },
+          ]}
+        />
+      </div>
+
+      <div className="grid gap-6 2xl:grid-cols-2">
+        <ChartCard
+          title="Controller comparison: voltage error"
+          subtitle="Real stored results from PID runs versus linear-regression runs."
+          data={comparison.chartData || []}
+          lines={[
+            {
+              label: "Linear Regression Error",
+              color: "#18181b",
+              accessor: (item) => item.linearVoltageError,
+            },
+            {
+              label: "PID Error",
+              color: "#a16207",
+              accessor: (item) => item.pidVoltageError,
+            },
+          ]}
+        />
+
+        <ChartCard
+          title="Controller comparison: duty cycle"
+          subtitle="Duty-cycle behavior recorded from both controller modes."
+          data={comparison.chartData || []}
+          lines={[
+            {
+              label: "Linear Regression Duty",
+              color: "#52525b",
+              accessor: (item) => item.linearDutyCycle,
+            },
+            {
+              label: "PID Duty",
+              color: "#ca8a04",
+              accessor: (item) => item.pidDutyCycle,
+            },
           ]}
         />
       </div>

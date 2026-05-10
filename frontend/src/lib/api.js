@@ -10,7 +10,7 @@ class ApiError extends Error {
   }
 }
 
-export async function fetchReadings() {
+async function getAccessToken() {
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -19,9 +19,15 @@ export async function fetchReadings() {
     throw new Error("No active session found.");
   }
 
+  return session.access_token;
+}
+
+export async function fetchReadings() {
+  const accessToken = await getAccessToken();
+
   const response = await fetch(`${apiBaseUrl}/api/data`, {
     headers: {
-      Authorization: `Bearer ${session.access_token}`,
+      Authorization: `Bearer ${accessToken}`,
     },
   });
 
@@ -36,4 +42,23 @@ export async function fetchReadings() {
 
 export async function fetchSystemSnapshot() {
   return fetchReadings();
+}
+
+export async function updateControllerMode(controllerMode) {
+  const accessToken = await getAccessToken();
+  const response = await fetch(`${apiBaseUrl}/api/data/controller`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ controller_mode: controllerMode }),
+  });
+  const payload = await response.json();
+
+  if (!response.ok) {
+    throw new ApiError(payload.error || "Failed to update controller mode.", response.status);
+  }
+
+  return payload;
 }

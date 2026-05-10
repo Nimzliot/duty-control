@@ -6,6 +6,7 @@ create table if not exists public.user_profiles (
   full_name text,
   device_name text default 'ESP32 Boost Converter',
   target_voltage double precision not null default 24,
+  controller_mode text not null default 'LINEAR_REGRESSION',
   last_heartbeat_at timestamp with time zone,
   hardware_status text not null default 'Disconnected',
   created_at timestamp with time zone not null default now(),
@@ -14,13 +15,17 @@ create table if not exists public.user_profiles (
 
 alter table public.user_profiles
   add column if not exists last_heartbeat_at timestamp with time zone,
+  add column if not exists controller_mode text default 'LINEAR_REGRESSION',
   add column if not exists hardware_status text default 'Disconnected';
 
 update public.user_profiles
-set hardware_status = coalesce(hardware_status, 'Disconnected');
+set
+  hardware_status = coalesce(hardware_status, 'Disconnected'),
+  controller_mode = coalesce(controller_mode, 'LINEAR_REGRESSION');
 
 alter table public.user_profiles
-  alter column hardware_status set not null;
+  alter column hardware_status set not null,
+  alter column controller_mode set not null;
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -57,6 +62,7 @@ create table if not exists public.readings (
   target_voltage double precision not null default 24,
   ai_status text not null default 'Warmup',
   stability_score double precision not null default 0,
+  controller_mode text not null default 'LINEAR_REGRESSION',
   status text not null,
   created_at timestamp with time zone not null default now()
 );
@@ -66,6 +72,7 @@ alter table public.readings
   add column if not exists pwm_value integer,
   add column if not exists target_voltage double precision default 24,
   add column if not exists ai_status text default 'Warmup',
+  add column if not exists controller_mode text default 'LINEAR_REGRESSION',
   add column if not exists stability_score double precision default 0;
 
 update public.readings
@@ -74,6 +81,7 @@ set
   pwm_value = coalesce(pwm_value, 115),
   target_voltage = coalesce(target_voltage, 24),
   ai_status = coalesce(ai_status, 'Warmup'),
+  controller_mode = coalesce(controller_mode, 'LINEAR_REGRESSION'),
   stability_score = coalesce(stability_score, 0);
 
 alter table public.readings
@@ -81,6 +89,7 @@ alter table public.readings
   alter column pwm_value set not null,
   alter column target_voltage set not null,
   alter column ai_status set not null,
+  alter column controller_mode set not null,
   alter column stability_score set not null;
 
 create index if not exists readings_user_id_created_at_idx

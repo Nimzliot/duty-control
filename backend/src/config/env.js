@@ -25,4 +25,9 @@ export const env = {
   stabilityTolerance: Number(process.env.STABILITY_TOLERANCE || 0.75),
   pwmResolutionBits: Number(process.env.PWM_RESOLUTION_BITS || 8),
   heartbeatTimeoutSeconds: Number(process.env.HEARTBEAT_TIMEOUT_SECONDS || 12),
+  defaultControllerMode: process.env.DEFAULT_CONTROLLER_MODE || "LINEAR_REGRESSION",
+  pidKp: Number(process.env.PID_KP || 2.4),
+  pidKi: Number(process.env.PID_KI || 0.35),
+  pidKd: Number(process.env.PID_KD || 0.8),
+  pidIntegralLimit: Number(process.env.PID_INTEGRAL_LIMIT || 40),
 };

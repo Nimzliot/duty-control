@@ -72,7 +72,7 @@ export function DashboardPage() {
   return (
     <AppLayout
       title="Dashboard"
-      subtitle="Real-time feedback from the ESP32 closed-loop controller. The backend predicts the next optimal duty cycle with linear regression and the device applies it to PWM output."
+      subtitle="Real-time feedback from the ESP32 closed-loop controller. The backend chooses the duty cycle with the selected control mode and the device applies it to PWM output."
     >
       {error ? (
         <div className="rounded-3xl border border-zinc-300 bg-zinc-100 px-5 py-4 text-sm text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
@@ -97,9 +97,9 @@ export function DashboardPage() {
           hint={`Mapped PWM count based on ${snapshot.device?.pwmResolutionBits ?? 8}-bit resolution.`}
         />
         <MetricCard
-          label="AI Status"
-          value={latest?.ai_status || "--"}
-          hint="Current prediction mode running for duty-cycle control."
+          label="Controller Mode"
+          value={snapshot.device?.controllerMode?.replaceAll?.("_", " ") || "--"}
+          hint="The backend controller currently driving the boost converter."
         />
         <MetricCard
           label="System Stability"
@@ -138,7 +138,7 @@ export function DashboardPage() {
           <dl className="mt-6 grid gap-4">
             {[
               ["Target voltage", latest ? `${latest.target_voltage.toFixed(2)} V` : "--"],
-              ["System mode", latest?.ai_status || "Waiting"],
+              ["System mode", snapshot.device?.controllerMode?.replaceAll?.("_", " ") || "Waiting"],
               ["Status", latest?.status || "--"],
               ["Sample count", snapshot.readings?.length || 0],
             ].map(([label, value]) => (
@@ -154,7 +154,7 @@ export function DashboardPage() {
             <ol className="mt-3 grid gap-2 text-sm leading-6">
               <li>1. ESP32 reads output voltage from GPIO34.</li>
               <li>2. Voltage sample is posted to the backend every 2 seconds.</li>
-              <li>3. Linear regression predicts the next duty cycle.</li>
+              <li>3. The backend controller selects the next duty cycle.</li>
               <li>4. ESP32 updates PWM on GPIO25 and repeats.</li>
             </ol>
           </div>
