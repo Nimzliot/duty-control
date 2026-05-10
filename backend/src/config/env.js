@@ -41,5 +41,7 @@ export const env = {
   demoMode: process.env.DEMO_MODE === "true",
   demoMinVoltage: Number(process.env.DEMO_MIN_VOLTAGE || 6),
   demoMaxVoltage: Number(process.env.DEMO_MAX_VOLTAGE || 8),
+  demoTargetVoltage: Number(process.env.DEMO_TARGET_VOLTAGE || 7.2),
   demoUpdateIntervalMs: Number(process.env.DEMO_UPDATE_INTERVAL_MS || 2500),
+  demoVoltageJitter: Number(process.env.DEMO_VOLTAGE_JITTER || 0.45),
 };

@@ -34,6 +34,14 @@ function parseControllerMode(value, fallbackValue = env.defaultControllerMode) {
   return "LINEAR_REGRESSION";
 }
 
+function resolveTargetVoltage(profileTargetVoltage) {
+  if (env.demoMode) {
+    return env.demoTargetVoltage;
+  }
+
+  return profileTargetVoltage ?? env.targetVoltage;
+}
+
 function roundTo(value, decimals) {
   return Number(value.toFixed(decimals));
 }
@@ -284,42 +292,63 @@ async function getUserHardwareProfile(userId, token) {
   return data;
 }
 
-function generateSyntheticVoltage(sampleIndex) {
+function generateSyntheticVoltage() {
   const minVoltage = Math.min(env.demoMinVoltage, env.demoMaxVoltage);
   const maxVoltage = Math.max(env.demoMinVoltage, env.demoMaxVoltage);
-  const midpoint = (minVoltage + maxVoltage) / 2;
-  const span = Math.max(maxVoltage - minVoltage, 0.2);
-  const primaryWave = Math.sin(sampleIndex * 0.62) * span * 0.36;
-  const secondaryWave = Math.cos(sampleIndex * 1.17) * span * 0.12;
-  const ripple = Math.sin(sampleIndex * 2.41) * 0.04;
+  const targetVoltage = clamp(env.demoTargetVoltage, minVoltage, maxVoltage);
+  const jitter = Math.max(env.demoVoltageJitter, 0.05);
+  const randomOffset = (Math.random() * 2 - 1) * jitter;
+  const boundaryNudge = (Math.random() * 2 - 1) * (maxVoltage - minVoltage) * 0.25;
+  const randomVoltage = targetVoltage + randomOffset + boundaryNudge;
 
-  return roundTo(clamp(midpoint + primaryWave + secondaryWave + ripple, minVoltage, maxVoltage), 3);
+  return roundTo(clamp(randomVoltage, minVoltage, maxVoltage), 3);
 }
 
 function getNextSyntheticVoltage(historyLength) {
-  return generateSyntheticVoltage(historyLength + 1);
+  return generateSyntheticVoltage();
 }
 
 async function insertReadingForUser(userId, targetVoltage, controllerMode, voltage, history) {
-  const { dutyCycle, aiStatus } = predictDutyCycle(history, voltage, {
-    targetVoltage,
-    defaultDutyCycle: env.defaultDutyCycle,
-    minDutyCycle: env.minDutyCycle,
-    maxDutyCycle: env.maxDutyCycle,
-    controllerMode,
-    pidKp: env.pidKp,
-    pidKi: env.pidKi,
-    pidKd: env.pidKd,
-    pidIntegralLimit: env.pidIntegralLimit,
-    minTrainingSamples: env.minTrainingSamples,
-    regressionWindowSize: env.regressionWindowSize,
-    feedbackKp: env.feedbackKp,
-    derivativeKd: env.derivativeKd,
-    maxDutyStep: env.maxDutyStep,
-    smoothingBlend: env.smoothingBlend,
-    sensorDropoutVoltage: env.sensorDropoutVoltage,
-    overvoltageCutoff: env.overvoltageCutoff,
-  });
+  const demoAwareConfig = env.demoMode
+    ? {
+        targetVoltage,
+        defaultDutyCycle: env.defaultDutyCycle,
+        minDutyCycle: env.minDutyCycle,
+        maxDutyCycle: env.maxDutyCycle,
+        controllerMode,
+        pidKp: env.pidKp * 1.55,
+        pidKi: env.pidKi * 1.35,
+        pidKd: env.pidKd * 1.2,
+        pidIntegralLimit: env.pidIntegralLimit,
+        minTrainingSamples: Math.min(env.minTrainingSamples, 4),
+        regressionWindowSize: env.regressionWindowSize,
+        feedbackKp: env.feedbackKp * 1.8,
+        derivativeKd: env.derivativeKd * 1.15,
+        maxDutyStep: Math.max(env.maxDutyStep, 12),
+        smoothingBlend: 0.35,
+        sensorDropoutVoltage: env.sensorDropoutVoltage,
+        overvoltageCutoff: env.overvoltageCutoff,
+      }
+    : {
+        targetVoltage,
+        defaultDutyCycle: env.defaultDutyCycle,
+        minDutyCycle: env.minDutyCycle,
+        maxDutyCycle: env.maxDutyCycle,
+        controllerMode,
+        pidKp: env.pidKp,
+        pidKi: env.pidKi,
+        pidKd: env.pidKd,
+        pidIntegralLimit: env.pidIntegralLimit,
+        minTrainingSamples: env.minTrainingSamples,
+        regressionWindowSize: env.regressionWindowSize,
+        feedbackKp: env.feedbackKp,
+        derivativeKd: env.derivativeKd,
+        maxDutyStep: env.maxDutyStep,
+        smoothingBlend: env.smoothingBlend,
+        sensorDropoutVoltage: env.sensorDropoutVoltage,
+        overvoltageCutoff: env.overvoltageCutoff,
+      };
+  const { dutyCycle, aiStatus } = predictDutyCycle(history, voltage, demoAwareConfig);
   const pwmValue = dutyCycleToPwmValue(dutyCycle);
   const { status, stabilityScore } = buildStatus(voltage, targetVoltage);
   const insertResult = await supabaseAdmin
@@ -375,7 +404,7 @@ async function ensureDemoReadings(userId, token) {
 
     demoGenerationState.set(userId, now);
 
-    const targetVoltage = hardwareProfile?.target_voltage ?? env.targetVoltage;
+    const targetVoltage = resolveTargetVoltage(hardwareProfile?.target_voltage);
     const selectedControllerMode = parseControllerMode(hardwareProfile?.controller_mode);
     const history = await getRecentReadingsForUser(userId);
     const sampleBaseIndex = history.length;
@@ -387,7 +416,7 @@ async function ensureDemoReadings(userId, token) {
     const nextHistory = [...history];
 
     for (const [offset, controllerMode] of controllerOrder.entries()) {
-      const voltage = generateSyntheticVoltage(sampleBaseIndex + offset + 1);
+      const voltage = generateSyntheticVoltage();
       const insertedReading = await insertReadingForUser(
         userId,
         targetVoltage,
@@ -413,7 +442,7 @@ export async function ingestReadingHandler(req, res, next) {
 
     const userId = req.auth.user.id;
     const hardwareProfile = await getUserHardwareProfile(userId, req.auth.token);
-    const targetVoltage = hardwareProfile?.target_voltage ?? env.targetVoltage;
+    const targetVoltage = resolveTargetVoltage(hardwareProfile?.target_voltage);
     const controllerMode = parseControllerMode(hardwareProfile?.controller_mode);
 
     await updateHeartbeat(
@@ -575,7 +604,7 @@ export async function getUserReadingsHandler(req, res, next) {
       analytics: summarizeReadings(data || []),
       comparison,
       device: {
-        targetVoltage: hardwareProfile?.target_voltage ?? env.targetVoltage,
+        targetVoltage: resolveTargetVoltage(hardwareProfile?.target_voltage),
         pwmResolutionBits: env.pwmResolutionBits,
         pwmMaxValue: 2 ** env.pwmResolutionBits - 1,
         controllerMode: parseControllerMode(hardwareProfile?.controller_mode),

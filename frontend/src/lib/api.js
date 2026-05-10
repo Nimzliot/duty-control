@@ -26,6 +26,7 @@ export async function fetchReadings() {
   const accessToken = await getAccessToken();
 
   const response = await fetch(`${apiBaseUrl}/api/data`, {
+    cache: "no-store",
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },

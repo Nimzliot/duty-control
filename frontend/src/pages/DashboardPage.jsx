@@ -58,7 +58,7 @@ export function DashboardPage() {
     }
 
     loadSnapshot();
-    const intervalId = window.setInterval(loadSnapshot, 2000);
+    const intervalId = window.setInterval(loadSnapshot, 1000);
 
     return () => {
       active = false;
