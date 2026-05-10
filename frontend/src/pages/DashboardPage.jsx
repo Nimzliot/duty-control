@@ -10,14 +10,6 @@ function formatTimestamp(value) {
   return value ? new Date(value).toLocaleString() : "--";
 }
 
-function getReadingAgeSeconds(value) {
-  if (!value) {
-    return null;
-  }
-
-  return Math.max(0, Math.round((Date.now() - new Date(value).getTime()) / 1000));
-}
-
 function getStatusTone(status) {
   return status === "Stable" ? "success" : "warning";
 }
@@ -76,9 +68,6 @@ export function DashboardPage() {
 
   const latest = snapshot.latest;
   const chartData = snapshot.chartData || [];
-  const hardware = snapshot.device?.hardware;
-  const readingAgeSeconds = getReadingAgeSeconds(latest?.created_at);
-  const readingIsStale = Boolean(hardware?.connected && readingAgeSeconds !== null && readingAgeSeconds > 8);
 
   return (
     <AppLayout
@@ -88,13 +77,6 @@ export function DashboardPage() {
       {error ? (
         <div className="rounded-3xl border border-zinc-300 bg-zinc-100 px-5 py-4 text-sm text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
           {error}
-        </div>
-      ) : null}
-
-      {readingIsStale ? (
-        <div className="rounded-3xl border border-amber-300 bg-amber-50 px-5 py-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-          Hardware heartbeat is live, but the last stored reading is stale. Check the ESP32 Serial Monitor for
-          `Sensor Saturated`, `HTTP Error`, or bad divider wiring before trusting the dashboard value.
         </div>
       ) : null}
 

@@ -16,7 +16,7 @@ const int PWM_MAX_VALUE = (1 << PWM_RESOLUTION_BITS) - 1;
 
 const int SENSOR_PIN = 34;
 const int ADC_RESOLUTION = 4095;
-const float VOLTAGE_DIVIDER_RATIO = 5.0f;
+const float VOLTAGE_DIVIDER_RATIO = 11.0f;
 const float VOLTAGE_CALIBRATION_FACTOR = 1.0f;
 const int ADC_SATURATION_THRESHOLD = 4090;
 

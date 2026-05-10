@@ -200,6 +200,7 @@ Then upload the sketch to the ESP32.
 - This project is set up so the ESP32 does not store a device API key or ML model.
 - Unauthenticated device ingestion is limited to local-network requests, which fits the same-Wi-Fi mini project setup.
 - For the simplest flow, create one app user first, then start the ESP32.
+- For demos without hardware, set `DEMO_MODE=true` in `backend/.env` to generate synthetic stored readings between `DEMO_MIN_VOLTAGE` and `DEMO_MAX_VOLTAGE`.
 
 ## Production Notes
 
